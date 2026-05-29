@@ -1,6 +1,8 @@
 import os
 import datetime
 
+from sqlalchemy import select
+from sqlalchemy.orm import joinedload
 from sqlalchemy.orm.session import make_transient
 
 import unittest
@@ -46,33 +48,36 @@ class ListviewTest(unittest.TestCase):
         env.create_directories()
         self.main = Mock()
         self.main.ddbb = DDBB()
-        self.main.ddbb.connect()
         self.main.ddbb.create_tables()
         self.main.profile = Profile()
         self.main.uc = UC()
         self.sport_service = SportService(self.main.ddbb)
         non_linear_sport = self.sport_service.get_sport(1)
-        self.main.ddbb.session.delete(non_linear_sport)
-        self.main.ddbb.session.commit()
-        make_transient(non_linear_sport)
-        non_linear_sport.id = None
-        self.main.ddbb.session.add(non_linear_sport)
-        self.main.ddbb.session.commit()
-        self.main.record = Record(self.sport_service, parent=self.main)
-        self.parent = Main(self.sport_service, parent=self.main)
-        self.main.ddbb.session.add(Activity(sport=non_linear_sport,
-                                            date=datetime.datetime(2018, 5, 6, 10, 0, 0),
-                                            duration=1000, distance=25))
-        self.main.ddbb.session.add(Activity(sport=non_linear_sport,
-                                            date=datetime.datetime(2018, 1, 6, 10, 0, 0),
-                                            duration=10000, distance=150))
-        self.main.ddbb.session.add(Activity(sport=self.sport_service.get_sport(2),
-                                            date=datetime.datetime(2018, 1, 6, 10, 0, 0),
-                                            duration=10000, distance=100))
-        self.main.ddbb.session.commit()
+
+        with self.main.ddbb.session_scope() as session:
+            session.delete(non_linear_sport)
+            session.commit()
+            make_transient(non_linear_sport)
+            non_linear_sport.id = None
+            session.add(non_linear_sport)
+            session.commit()
+
+            self.main.record = Record(self.sport_service, parent=self.main)
+            self.parent = Main(self.sport_service, parent=self.main)
+
+            session.add(Activity(sport=non_linear_sport,
+                                 date=datetime.datetime(2018, 5, 6, 10, 0, 0),
+                                 duration=1000, distance=25))
+
+            session.add(Activity(sport=non_linear_sport,
+                                 date=datetime.datetime(2018, 1, 6, 10, 0, 0),
+                                 duration=10000, distance=150))
+
+            session.add(Activity(sport=self.sport_service.get_sport(2),
+                                 date=datetime.datetime(2018, 1, 6, 10, 0, 0),
+                                 duration=10000, distance=100))
 
     def tearDown(self):
-        self.main.ddbb.disconnect()
         self.main.ddbb.drop_tables()
 
     def test_listsearch_all(self):
@@ -84,9 +89,12 @@ class ListviewTest(unittest.TestCase):
     def test_listsearch_sport(self):
         self.parent.lsa_sport.set_active(3)
         active = self.parent.lsa_sport.get_active_text()
-        by_sport = list(self.main.record.getRecordListByCondition(self.parent.listsearch.condition))
-        self.assertEqual(len(by_sport), 2)
-        self.assertEqual(by_sport[0].sport.name, active)
+        cond = self.parent.listsearch.condition
+
+        records = self.main.record.getRecordListByCondition( cond )
+        self.assertEqual( len(records), 2)
+        for record in records:
+            self.assertEqual(record.sport.name, active)
 
     def test_listsearch_distance(self):
         self.parent.lsa_distance.set_active(4)

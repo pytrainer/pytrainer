@@ -3,6 +3,8 @@ import unittest
 from unittest.mock import Mock
 
 try:
+    import gi
+    gi.require_version('Gtk', '3.0')
     from gi.repository import Gtk
     GTK_AVAILABLE = True
 except ImportError:
@@ -179,13 +181,11 @@ class EquipmentUiTest(unittest.TestCase):
         from pytrainer.gui.equipment import EquipmentUi
         initialize_gettext()
         self.ddbb = DDBB()
-        self.ddbb.connect()
         self.ddbb.create_tables()
         self.equipment_service = EquipmentService(self.ddbb)
         self.equipment_ui = EquipmentUi(self.equipment_service)
 
     def tearDown(self):
-        self.ddbb.disconnect()
         self.ddbb.drop_tables()
 
     def test_equipment_add(self):

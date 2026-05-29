@@ -14,6 +14,19 @@ import pytrainer.lib.points as Points
 from pytrainer.lib.fileUtils import fileUtils
 from pytrainer.lib.uc import UC
 
+def _isInBoundingBox( box, lat, lon, enlarge=None ):
+    box = box.copy()
+    if enlarge:
+        for coord in ['min_lat', 'min_lon']:
+            box[coord] = box[coord] - enlarge     # e.g. - 0.01
+        for coord in ['max_lat', 'max_lon']:
+            box[coord] = box[coord] + enlarge     # e.g. + 0.01
+
+    if lat < box['min_lat'] or lat > box['max_lat']:
+        return False
+    if lon < box['min_lon'] or lon > box['max_lon']:
+        return False
+    return True
 
 class Osm:
     # Default URLS
@@ -31,6 +44,13 @@ class Osm:
         self.htmlfile = "%s/osm.html" % (self.tmpdir)
         self.uc = UC()
         logging.debug("<<")
+
+        thunderforest_fname = os.path.join(self.pytrainer_main.environment.conf_dir, '.thunderforest')
+        if os.path.isfile(thunderforest_fname):
+            with open(thunderforest_fname, 'r') as f:
+                self.thunderforest_api_key = f.read().strip()
+        else:
+            self.thunderforest_api_key = None
 
     def download(self,url,localfile):
         """Copy the contents of a file from a given URL to pytrainer's tmpdir
@@ -74,7 +94,7 @@ class Osm:
             logging.error("(%s) Error while downloading %s to local cache, using default hosted file instead." \
                            % (str(e), self.URLS[localfile]))
         logging.debug("<<")
-    
+
     def drawMap(self, activity, linetype):
         '''Draw OSM map
         create HTML file using Open Layers and Open Street Map
@@ -89,12 +109,28 @@ class Osm:
 
         try :
             list_values = activity.tracks
+            bounding_box = {}
+            bounding_box['min_lat'] = None
+            bounding_box['min_lon'] = None
+            bounding_box['max_lat'] = None
+            bounding_box['max_lon'] = None
+
             if list_values is not None and list_values != [] and len(list_values) > 0:
                 for i in list_values:
                     lat, lon = float(i[4]), float(i[5])
                     pointlist.append((lat,lon))
                     polyline.append("[%s, %s]" % (lon, lat))
                     attrlist.append((i[3],i[6])) # (Speed, HR)
+
+                    if bounding_box['min_lat'] == None or lat < bounding_box['min_lat']:
+                        bounding_box['min_lat'] = lat
+                    if bounding_box['min_lon'] == None or lon < bounding_box['min_lon']:
+                        bounding_box['min_lon'] = lon
+                    if bounding_box['max_lat'] == None or lat > bounding_box['max_lat']:
+                        bounding_box['max_lat'] = lat
+                    if bounding_box['max_lon'] == None or lon > bounding_box['max_lon']:
+                        bounding_box['max_lon'] = lon
+
                 points,levels = Points.encodePoints(pointlist)
                 points = points.replace("\\","\\\\")
                 laps = activity.laps
@@ -107,7 +143,7 @@ class Osm:
                 startinfo = html.escape(startinfo) #Encode for html
                 finishinfo = html.escape(finishinfo) #Encode for html
 
-                self.createHtml_osm(polyline, startinfo, finishinfo, laps, attrlist, linetype)
+                self.createHtml_osm(polyline, startinfo, finishinfo, laps, attrlist, linetype, bounding_box)
             else:
                 self.createErrorHtml()
         except Exception as e:
@@ -271,7 +307,7 @@ class Osm:
         file.run()
         return self.htmlfile
         
-    def createHtml_osm(self, polyline, startinfo, finishinfo, laps, attrlist, linetype):
+    def createHtml_osm(self, polyline, startinfo, finishinfo, laps, attrlist, linetype, bounding_box):
         '''
         Generate OSM map html file using MapLayers
         '''
@@ -282,6 +318,7 @@ class Osm:
         
         content = '''<html>
         <head>
+        <meta http-equiv="content-type" content="text/html; charset=utf-8"/>
             <!-- bring in the OpenLayers javascript library
                  (here we bring it from the remote site, but you could
                  easily serve up this javascript yourself) -->
@@ -303,6 +340,9 @@ class Osm:
         try:
             lapsContent=''
             for lap in laps[:500]:  # OpenLayers with firefox is limited to 500 markers -> TODO: Transfer to a constant somewhere ?
+                if lap['end_lat']==None or lap['end_lon']==None:    # skip if no end of lap coords
+                    continue
+
                 lapNumber = int(lap['lap_number'])+1
                 elapsedTime = float(lap['elapsed_time'])
                 elapsedTimeHours = int(elapsedTime/3600)
@@ -321,13 +361,47 @@ class Osm:
                 lapsContent+=',\n'
                 lapsContent+='\t\t\t\t\tlap%d: { url : "/waypoint.png", coordinates : [%f,%f], popupInfo: "%s" }' % \
                         (lapNumber, lapLon, lapLat, \
-                        "<div class='info_content'>End of lap:%d<br>Elapsed time:%s<br>Distance:%0.2f km<br>Calories:%s</div>" % \
-                            (lapNumber, strElapsedTime, float(lap['distance'])/1000, lap['calories'])
+                        "<div class='info_content'>End of lap:%d<br>Elapsed time:%s<br>Distance:%0.2f km<br>Calories:%s</div> %f, %f" % \
+                            (lapNumber, strElapsedTime, float(lap['distance'])/1000, lap['calories'], lapLat, lapLon)
                         )
             content+=lapsContent
         except Exception as e:
             # If something breaks here just skip laps data
             logging.error('Error formating laps data: ' + str(e))
+
+        # insert waypoints if any
+        wpts = self.waypoint.getAllWaypoints()
+        try:
+            wayContent=''
+            for pt in wpts[:500]:
+                if pt[1]==None or pt[2]==None:      # skip if no coordinates
+                    continue
+                ptNumber = int(pt[0])
+                ptLat = float(pt[1])
+                ptLon = float(pt[2])
+
+                if not _isInBoundingBox( bounding_box, ptLat, ptLon, enlarge=.01 ):
+                    continue
+
+                # build popup html string
+                popInfo = "<div class='info_content'>"
+                if pt[6] != None:                   # name
+                    popInfo += "%s<br>" % pt[6]
+                if pt[4] != None:                   # description
+                    popInfo += "%s<br>" % pt[4]
+                if pt[3] != None:                   # elevation
+                    popInfo += "Elevation: %d<br>" % float(pt[3])
+                popInfo += "</div>"
+
+                wayContent+=',\n'
+                wayContent+='\t\t\t\t\tpt%d: { url : "/waypoint_marker.png", coordinates : [%f,%f], popupInfo: "%s" }' % \
+                        (ptNumber, ptLon, ptLat, popInfo )
+
+            content+=wayContent
+        except Exception as e:
+            # If something breaks here just skip waypoints data
+            logging.error('Error formating waypoints data: ' + str(e))
+
         # Insert start/finish track markers
         content+=''',\n        start : { url : "/start.png", coordinates : %s, popupInfo : "%s" },
                     finish : { url : "/finish.png", coordinates : %s, popupInfo : "%s" },
@@ -395,9 +469,33 @@ class Osm:
                     }
 
                 //Add open street maps layers
-                layerMapnik = new OpenLayers.Layer.OSM.Mapnik("Mapnik");
+                var layerMapnik = new OpenLayers.Layer.OSM.Mapnik("Mapnik");
                 map.addLayer(layerMapnik);
+            '''
 
+        if self.thunderforest_api_key != None:
+            content+='''
+                var layerOCM = new OpenLayers.Layer.OSM("OpenCycleMap",    [
+                    "https://tile.thunderforest.com/cycle/${z}/${x}/${y}.png?apikey='''
+            content+=self.thunderforest_api_key
+            content+='''"
+                ] );
+                var layerOutdoors = new OpenLayers.Layer.OSM("Outdoors",   [
+                    "https://tile.thunderforest.com/outdoors/${z}/${x}/${y}.png?apikey='''
+            content+=self.thunderforest_api_key
+            content+='''"
+                ] );
+                var layerLandscape = new OpenLayers.Layer.OSM("Landscape", [
+                    "https://tile.thunderforest.com/landscape/${z}/${x}/${y}.png?apikey='''
+            content+=self.thunderforest_api_key
+            content+='''"
+                ] );
+                map.addLayer(layerOCM);
+                map.addLayer(layerOutdoors);
+                map.addLayer(layerLandscape);
+            '''
+
+        content+='''
                 //Create vector layer to add the data on to
                 var vector_layer = new OpenLayers.Layer.Vector();
                 vector_layer.setName('Track');
